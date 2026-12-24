@@ -12,10 +12,78 @@ index 311fb3ef977e3f8bd091650e2f484ce57f12e91c..b1d29fdf662b7afb2649ff876f359a3d
              this.socket?.on(event, (...args) => this.emit(event, ...args));
          }
 diff --git a/lib/Socket/messages-recv.js b/lib/Socket/messages-recv.js
-index f2003ac00ef223468c432a1bbe0a0eb02c1453b2..5df8e26e4bb63a6dfea0708e5d7874ba8cf7b221 100644
+index f2003ac00ef223468c432a1bbe0a0eb02c1453b2..8ba7c838a4dca0336bed826746f9269943372786 100644
 --- a/lib/Socket/messages-recv.js
 +++ b/lib/Socket/messages-recv.js
-@@ -1576,11 +1576,30 @@ export const makeMessagesRecvSocket = (config) => {
+@@ -1,5 +1,6 @@
+ import NodeCache from '@cacheable/node-cache';
+ import { Boom } from '@hapi/boom';
++import { LRUCache } from 'lru-cache';
+ import { randomBytes } from 'crypto';
+ import Long from 'long';
+ import { proto } from '../../WAProto/index.js';
+@@ -53,6 +54,11 @@ export const makeMessagesRecvSocket = (config) => {
+         };
+         return sendPeerDataOperationMessage(pdoMessage);
+     };
++    // Port of WhiskeySockets/Baileys#3276: ids this socket already asked the phone for, so they are
++    // only requested automatically once per connection, and enableAutoPlaceholderResend (default true)
++    // to turn automatic requests off. An iPhone can show a "Finished syncing" notification for each request.
++    const requestedPlaceholderResends = new LRUCache({ max: 4096 });
++    const autoPlaceholderResendEnabled = config.enableAutoPlaceholderResend !== false;
+     const requestPlaceholderResend = async (messageKey, msgData) => {
+         if (!authState.creds.me?.id) {
+             throw new Boom('Not authenticated');
+@@ -85,7 +91,11 @@ export const makeMessagesRecvSocket = (config) => {
+                 await placeholderResendCache.del(messageKey?.id);
+             }
+         }, 8000);
+-        return sendPeerDataOperationMessage(pdoMessage);
++        const requestId = await sendPeerDataOperationMessage(pdoMessage);
++        if (messageKey?.id) {
++            requestedPlaceholderResends.set(messageKey.id, true);
++        }
++        return requestId;
+     };
+     const handleMexNotification = async (node) => {
+         const updateNode = getBinaryNodeChild(node, 'update');
+@@ -439,8 +449,14 @@ export const makeMessagesRecvSocket = (config) => {
+                 logger.warn({ error, fromJid }, 'failed to check session recreation');
+             }
+         }
+-        if (retryCount <= 2) {
++        if (autoPlaceholderResendEnabled &&
++            retryCount <= 2 &&
++            !(msgId && requestedPlaceholderResends.has(msgId))) {
+             // Use new retry manager for phone requests if available
++            // Mark before sending so a concurrent retry/unavailable copy cannot ask the phone again.
++            if (msgId) {
++                requestedPlaceholderResends.set(msgId, true);
++            }
+             if (messageRetryManager) {
+                 // Schedule phone request with delay (like whatsmeow)
+                 messageRetryManager.schedulePhoneRequest(msgId, async () => {
+@@ -1323,6 +1339,11 @@ export const makeMessagesRecvSocket = (config) => {
+                         // Upsert the CIPHERTEXT stub as a placeholder (like WA Web's processPlaceholderMsg),
+                         // and store the requestId in stubParameters[1] so users can correlate
+                         // with the incoming PDO response event.
++                        if (autoPlaceholderResendEnabled &&
++                            (!msg.key.id || !requestedPlaceholderResends.has(msg.key.id))) {
++                        if (msg.key.id) {
++                            requestedPlaceholderResends.set(msg.key.id, true);
++                        }
+                         const cleanKey = {
+                             remoteJid: msg.key.remoteJid,
+                             fromMe: msg.key.fromMe,
+@@ -1353,6 +1374,7 @@ export const makeMessagesRecvSocket = (config) => {
+                             .catch(err => {
+                             logger.warn({ err, msgId: msg.key.id }, 'failed to request placeholder resend for unavailable message');
+                         });
++                        }
+                         acked = true;
+                         await sendMessageAck(node);
+                         // Don't return — fall through to upsertMessage so the stub is emitted
+@@ -1576,11 +1598,30 @@ export const makeMessagesRecvSocket = (config) => {
              return exec(node, false).catch(err => onUnexpectedError(err, identifier));
          }
      };
@@ -47,7 +115,7 @@ index f2003ac00ef223468c432a1bbe0a0eb02c1453b2..5df8e26e4bb63a6dfea0708e5d7874ba
      ]), {
          isWsOpen: () => ws.isOpen,
          onUnexpectedError,
-@@ -1621,6 +1640,9 @@ export const makeMessagesRecvSocket = (config) => {
+@@ -1621,6 +1662,9 @@ export const makeMessagesRecvSocket = (config) => {
      ws.on('CB:notification', async (node) => {
          await processNode('notification', node, 'handling notification', handleNotification);
      });
@@ -57,6 +125,14 @@ index f2003ac00ef223468c432a1bbe0a0eb02c1453b2..5df8e26e4bb63a6dfea0708e5d7874ba
      ws.on('CB:ack,class:message', (node) => {
          handleBadAck(node).catch(error => onUnexpectedError(error, 'handling bad ack'));
      });
+@@ -1689,6 +1733,7 @@ export const makeMessagesRecvSocket = (config) => {
+         }
+     });
+     registerSocketEndHandler(() => {
++        requestedPlaceholderResends.clear();
+         if (!config.msgRetryCounterCache && msgRetryCache.close) {
+             msgRetryCache.close();
+         }
 diff --git a/lib/Socket/socket.js b/lib/Socket/socket.js
 index 6357f9ee191bb76873b3c2777d7da1b68dd36fdd..b3f8b0e37eca27925302f3a2b43b4c401d2166ba 100644
 --- a/lib/Socket/socket.js
@@ -92,6 +168,25 @@ index 0004fb678bf732ec3fd5ec35ae48594bd5960c43..c0802d9e512724d06ef8f3bdd52f0325
  };
  export type MessageGenerationOptionsFromContent = MiscMessageGenerationOptions & {
      userJid: string;
+diff --git a/lib/Types/Socket.d.ts b/lib/Types/Socket.d.ts
+index f9623cb6f91b9c9eedfedef730b6d88b319fe06a..15b13736fe53adddf8c3d4de279ae816985f1d16 100644
+--- a/lib/Types/Socket.d.ts
++++ b/lib/Types/Socket.d.ts
+@@ -104,6 +104,14 @@ export type SocketConfig = {
+     generateHighQualityLinkPreview: boolean;
+     /** Enable automatic session recreation for failed messages */
+     enableAutoSessionRecreation: boolean;
++    /**
++     * Ask the phone for messages that can't be decrypted or that the server says are only on the phone.
++     *
++     * An iPhone can show a "Finished syncing" notification for each request. With `false`, senders are still
++     * asked to send again, and `sock.requestPlaceholderResend(key, { key })` asks the phone for one message.
++     * @default true
++     */
++    enableAutoPlaceholderResend?: boolean;
+     /** Enable recent message caching for retry handling */
+     enableRecentMessageCache: boolean;
+     /**
 diff --git a/lib/Utils/link-preview.js b/lib/Utils/link-preview.js
 index 0f4ff1ce169432faa8b0a7d2e2bca874c1d8092d..840dd0d7e0c78ceab41dfa8e224990730797e136 100644
 --- a/lib/Utils/link-preview.js
