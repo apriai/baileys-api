@@ -332,6 +332,7 @@ export class BaileysConnection {
       syncFullHistory: this.syncFullHistory,
       shouldIgnoreJid,
       version,
+      enableAutoPlaceholderResend: config.baileys.enableAutoPlaceholderResend,
     };
 
     try {

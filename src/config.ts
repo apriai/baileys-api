@@ -24,6 +24,7 @@ const {
   MEDIA_CLEANUP_INTERVAL_MS,
   MEDIA_MAX_AGE_HOURS,
   BAILEYS_LISTEN_TO_EVENTS,
+  BAILEYS_ENABLE_AUTO_PLACEHOLDER_RESEND,
   ROLE,
   INSTANCE_ID,
   WORKER_BASE_URL,
@@ -112,6 +113,10 @@ const config = {
     ignoreMetaAiMessages: IGNORE_META_AI_MESSAGES
       ? IGNORE_META_AI_MESSAGES === "true"
       : true,
+    // Default true (Baileys default). Set BAILEYS_ENABLE_AUTO_PLACEHOLDER_RESEND=false to stop
+    // automatic placeholder resend requests to the phone (each can trigger an iPhone "Finished syncing" notification).
+    enableAutoPlaceholderResend:
+      BAILEYS_ENABLE_AUTO_PLACEHOLDER_RESEND !== "false",
     listenToEvents: new Set(
       BAILEYS_LISTEN_TO_EVENTS
         ? BAILEYS_LISTEN_TO_EVENTS.split(",").map((e) => e.trim())
