@@ -134,7 +134,7 @@ index f2003ac00ef223468c432a1bbe0a0eb02c1453b2..8ba7c838a4dca0336bed826746f92699
              msgRetryCache.close();
          }
 diff --git a/lib/Socket/socket.js b/lib/Socket/socket.js
-index 6357f9ee191bb76873b3c2777d7da1b68dd36fdd..b3f8b0e37eca27925302f3a2b43b4c401d2166ba 100644
+index 6357f9ee191bb76873b3c2777d7da1b68dd36fdd..75dfbdbf1b3686b83c09d5c997eb9006a3b752ba 100644
 --- a/lib/Socket/socket.js
 +++ b/lib/Socket/socket.js
 @@ -274,6 +274,9 @@ export const makeSocket = (config) => {
@@ -147,6 +147,24 @@ index 6357f9ee191bb76873b3c2777d7da1b68dd36fdd..b3f8b0e37eca27925302f3a2b43b4c40
          logger.error({ err }, `unexpected error in '${msg}'`);
      };
      /** await the next incoming message */
+@@ -839,12 +842,14 @@ export const makeSocket = (config) => {
+     // update credentials when required
+     ev.on('creds.update', update => {
+         const name = update.me?.name;
+-        // if name has just been received
+-        if (creds.me?.name !== name) {
++        // only when a new name has been received: most updates carry no `me`, and a nameless
++        // presence is encoded as a bare <presence/>, which the server treats as "available"
++        // (WhiskeySockets/Baileys#2553, #2627, fixed upstream in #3088)
++        if (name && creds.me?.name !== name) {
+             logger.debug({ name }, 'updated pushName');
+             sendNode({
+                 tag: 'presence',
+-                attrs: { name: name }
++                attrs: { name }
+             }).catch(err => {
+                 logger.warn({ trace: err.stack }, 'error in sending presence update on name change');
+             });
 diff --git a/lib/Types/Message.d.ts b/lib/Types/Message.d.ts
 index 0004fb678bf732ec3fd5ec35ae48594bd5960c43..c0802d9e512724d06ef8f3bdd52f0325853c192f 100644
 --- a/lib/Types/Message.d.ts
