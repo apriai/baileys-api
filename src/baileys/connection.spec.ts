@@ -114,6 +114,16 @@ describe("BaileysConnection", () => {
       expect(mockEventHandlers.has("messages.upsert")).toBe(true);
     });
 
+    it("does not mark the session online on connect", async () => {
+      await connection.connect();
+      const makeSocket = ((await import("@whiskeysockets/baileys")) as any)
+        .default as ReturnType<typeof mock>;
+      const [socketOptions] = makeSocket.mock.calls.at(-1) as [
+        { markOnlineOnConnect?: boolean },
+      ];
+      expect(socketOptions.markOnlineOnConnect).toBe(false);
+    });
+
     it("does nothing if already connected", async () => {
       await connection.connect();
       const callCount = mockSocket.ev.on.mock.calls.length;
